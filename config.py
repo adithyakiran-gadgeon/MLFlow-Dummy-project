@@ -15,9 +15,10 @@ PROJECT_ROOT = Path(__file__).parent
 DATA_DIR = PROJECT_ROOT / "data"
 MODELS_DIR = PROJECT_ROOT / "models"
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
+SESSIONS_DIR = PROJECT_ROOT / "sessions"
 
 # Create directories if they don't exist
-for directory in [DATA_DIR, MODELS_DIR, OUTPUTS_DIR]:
+for directory in [DATA_DIR, MODELS_DIR, OUTPUTS_DIR, SESSIONS_DIR]:
     directory.mkdir(parents=True, exist_ok=True)
 
 # MLflow Configuration
@@ -73,3 +74,72 @@ STREAMLIT_PAGE_CONFIG = {
     "layout": "wide",
     "initial_sidebar_state": "expanded",
 }
+
+# ========== Prompt Versioning Configuration ==========
+ENABLE_PROMPT_VERSIONING = os.getenv("ENABLE_PROMPT_VERSIONING", "true").lower() == "true"
+PROMPT_REGISTRY_AUTO_SAVE = os.getenv("PROMPT_REGISTRY_AUTO_SAVE", "true").lower() == "true"
+
+# Initial prompt templates for registration
+INITIAL_PROMPTS = {
+    "summarizer_concise": {
+        "template": """You are an expert summarizer. Provide a concise summary in 1-2 sentences.
+Focus on the main ideas and remove unnecessary details.
+Text to summarize:
+{text}""",
+        "description": "Concise summarization prompt",
+        "style": "concise",
+    },
+    "summarizer_detailed": {
+        "template": """You are an expert summarizer. Provide a detailed summary with key points and details.
+Maintain factual accuracy and use clear professional language.
+Text to summarize:
+{text}""",
+        "description": "Detailed summarization prompt",
+        "style": "detailed",
+    },
+    "summarizer_bullet_points": {
+        "template": """You are an expert summarizer. Provide a summary as bullet points highlighting main ideas.
+Keep each point concise and focused.
+Text to summarize:
+{text}""",
+        "description": "Bullet points summarization prompt",
+        "style": "bullet_points",
+    },
+    "summarizer_executive": {
+        "template": """You are an expert summarizer. Provide an executive summary suitable for decision makers.
+Focus on implications, key metrics, and actionable insights.
+Text to summarize:
+{text}""",
+        "description": "Executive summary prompt",
+        "style": "executive_summary",
+    },
+    "refiner": {
+        "template": """You are an expert at refining and improving summaries.
+Review the provided summary and the original text.
+Identify areas for improvement and enhance clarity, conciseness, and accuracy.
+Original text:
+{original_text}
+
+Current summary:
+{current_summary}
+
+Provide an improved summary:""",
+        "description": "Summary refinement prompt",
+        "style": "refinement",
+    },
+}
+
+# ========== Session Management Configuration ==========
+ENABLE_SESSIONS = os.getenv("ENABLE_SESSIONS", "true").lower() == "true"
+SESSIONS_AUTO_SAVE = os.getenv("SESSIONS_AUTO_SAVE", "true").lower() == "true"
+SESSION_TIMEOUT_HOURS = int(os.getenv("SESSION_TIMEOUT_HOURS", "24"))
+MAX_INACTIVE_SESSIONS = int(os.getenv("MAX_INACTIVE_SESSIONS", "100"))
+
+# Session persistence settings
+SESSION_PERSISTENCE_DIR = SESSIONS_DIR
+SESSION_EXPORT_FORMAT = os.getenv("SESSION_EXPORT_FORMAT", "json")  # 'json' or 'csv'
+
+# Session analysis settings
+ENABLE_SESSION_ANALYTICS = os.getenv("ENABLE_SESSION_ANALYTICS", "true").lower() == "true"
+SESSION_ANALYTICS_EXPORT_INTERVAL = int(os.getenv("SESSION_ANALYTICS_EXPORT_INTERVAL", "60"))  # seconds
+

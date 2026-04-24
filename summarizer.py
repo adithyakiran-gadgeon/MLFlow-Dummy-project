@@ -30,6 +30,11 @@ from .config import (
     SYSTEM_PROMPTS,
     DEFAULT_STYLE,
     SUMMARY_STYLES,
+    MLFLOW_TRACKING_URI,
+    ENABLE_PROMPT_VERSIONING,
+    ENABLE_SESSIONS,
+    SESSION_PERSISTENCE_DIR,
+    INITIAL_PROMPTS,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,8 @@ class Summarizer:
         temperature: float = DEFAULT_TEMPERATURE,
         top_p: float = DEFAULT_TOP_P,
         max_tokens: int = DEFAULT_MAX_TOKENS,
+        enable_prompt_versioning: bool = ENABLE_PROMPT_VERSIONING,
+        enable_sessions: bool = ENABLE_SESSIONS,
     ):
         """Initialize summarizer with specified provider.
         
@@ -98,6 +105,8 @@ class Summarizer:
             temperature: Temperature parameter
             top_p: Top-p parameter
             max_tokens: Maximum tokens in response
+            enable_prompt_versioning: Enable prompt versioning support
+            enable_sessions: Enable session tracking
         """
         self.provider = provider or LLM_PROVIDER
         self.temperature = temperature
@@ -139,11 +148,55 @@ class Summarizer:
         
         logger.info(f"Summarizer initialized with provider: {self.provider}, model: {self.model_id}")
         
+        # Initialize prompt versioning if enabled
+        self.enable_prompt_versioning = enable_prompt_versioning
+        self.prompt_manager = None
+        if self.enable_prompt_versioning:
+            try:
+                from .prompt_manager import PromptManager
+                self.prompt_manager = PromptManager(tracking_uri=MLFLOW_TRACKING_URI)
+                self._initialize_prompts()
+            except Exception as e:
+                logger.warning(f"Could not initialize prompt manager: {e}")
+        
+        # Initialize session tracking if enabled
+        self.enable_sessions = enable_sessions
+        self.session_manager = None
+        self.current_session_id: Optional[str] = None
+        if self.enable_sessions:
+            try:
+                from .session_manager import SessionManager
+                self.session_manager = SessionManager(
+                    tracking_uri=MLFLOW_TRACKING_URI,
+                    sessions_dir=SESSION_PERSISTENCE_DIR,
+                )
+            except Exception as e:
+                logger.warning(f"Could not initialize session manager: {e}")
+        
         # Enable MLflow LangChain autologging for automatic tracing
         try:
             mlflow.langchain.autolog()
         except Exception as e:
             logger.warning(f"Could not enable MLflow autologging: {e}")
+    
+    def _initialize_prompts(self) -> None:
+        """Initialize default prompts in the prompt manager."""
+        if not self.prompt_manager:
+            return
+        
+        for prompt_name, prompt_config in INITIAL_PROMPTS.items():
+            try:
+                existing = self.prompt_manager.get_prompt(prompt_name)
+                if not existing:
+                    self.prompt_manager.register_prompt(
+                        name=prompt_name,
+                        template=prompt_config["template"],
+                        description=prompt_config.get("description", ""),
+                        style=prompt_config.get("style", ""),
+                    )
+                    logger.info(f"Registered prompt: {prompt_name}")
+            except Exception as e:
+                logger.warning(f"Could not register prompt {prompt_name}: {e}")
     
     @mlflow.trace
     def summarize(
@@ -316,6 +369,80 @@ Please refine this summary to make it better. Keep all critical information but 
         logger.info(f"Total tokens used: {total_tokens} (input: {total_input_tokens}, output: {total_output_tokens})")
         
         return result
+    
+    def create_session(
+        self,
+        user: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Create a new session for tracking summarizations.
+        
+        Args:
+            user: User identifier
+            metadata: Additional metadata
+        
+        Returns:
+            Session ID or None if sessions not enabled
+        """
+        if not self.session_manager:
+            return None
+        
+        session = self.session_manager.create_session(
+            user=user,
+            model_id=self.model_id,
+            metadata=metadata,
+        )
+        
+        self.current_session_id = session.session_id
+        return session.session_id
+    
+    def end_current_session(self) -> Optional[Dict[str, Any]]:
+        """End the current session.
+        
+        Returns:
+            Session summary or None
+        """
+        if not self.session_manager or not self.current_session_id:
+            return None
+        
+        session = self.session_manager.end_session(self.current_session_id)
+        self.current_session_id = None
+        
+        return session.to_dict() if session else None
+    
+    def record_to_session(
+        self,
+        result: SummarizationResult,
+        prompt_name: str = "summarizer",
+        prompt_version: int = 1,
+    ) -> Optional[str]:
+        """Record a summarization to the current session.
+        
+        Args:
+            result: SummarizationResult
+            prompt_name: Name of prompt used
+            prompt_version: Version of prompt used
+        
+        Returns:
+            Record ID or None
+        """
+        if not self.session_manager or not self.current_session_id:
+            return None
+        
+        record = self.session_manager.record_summarization(
+            session_id=self.current_session_id,
+            text=result.input_text,
+            summary=result.final_summary,
+            style=result.style,
+            prompt_name=prompt_name,
+            prompt_version=prompt_version,
+            input_tokens=result.total_input_tokens,
+            output_tokens=result.total_output_tokens,
+            duration_ms=result.total_duration_ms,
+            model_id=result.model_id,
+        )
+        
+        return record.id if record else None
     
     def log_to_mlflow(self, result: SummarizationResult, run_name: Optional[str] = None):
         """Log summarization result to MLflow.

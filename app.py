@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from datetime import datetime
 import logging
+import pandas as pd
 
 # Ensure the project root is in sys.path for package imports
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -28,12 +29,18 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Import summarizer
+# Import summarizer and managers
 try:
     from genai_research_assistant.summarizer import Summarizer
-    from genai_research_assistant.config import GROQ_API_KEY, GROQ_MODEL, LLM_PROVIDER, OLLAMA_MODEL
+    from genai_research_assistant.config import (
+        GROQ_API_KEY, GROQ_MODEL, LLM_PROVIDER, OLLAMA_MODEL,
+        ENABLE_SESSIONS, ENABLE_PROMPT_VERSIONING
+    )
+    from genai_research_assistant.session_manager import SessionManager
+    from genai_research_assistant.prompt_manager import PromptManager
+    from genai_research_assistant.session_analytics import SessionAnalytics, AnalyticsExporter
 except ImportError as e:
-    st.error(f"❌ Failed to import summarizer module: {e}")
+    st.error(f"❌ Failed to import modules: {e}")
     st.stop()
 
 # Initialize session state
@@ -45,12 +52,22 @@ if "summarizer" not in st.session_state:
                 st.error("❌ GROQ_API_KEY not configured. Please check your .env file.")
                 st.stop()
             elif GROQ_API_KEY.startswith("sk-"):
-                st.warning("⚠️ Your GROQ_API_KEY appears to be an OpenAI key (starts with sk-). Groq keys usually start with gsk_. This may cause 401 errors.")
+                st.warning("⚠️ Your GROQ_API_KEY appears to be an OpenAI key (starts with sk-). Groq keys usually start with gsk-. This may cause 401 errors.")
         
         st.session_state.summarizer = Summarizer()
         st.session_state.results_history = []
+        
+        # Initialize session manager if enabled
+        if ENABLE_SESSIONS:
+            st.session_state.session_manager = SessionManager()
+            st.session_state.current_session_id = None
+        
+        # Initialize prompt manager if enabled
+        if ENABLE_PROMPT_VERSIONING:
+            st.session_state.prompt_manager = PromptManager()
+    
     except Exception as e:
-        st.error(f"❌ Failed to initialize summarizer: {e}")
+        st.error(f"❌ Failed to initialize: {e}")
         st.stop()
 
 if "show_json" not in st.session_state:
@@ -90,6 +107,50 @@ st.divider()
 
 with st.sidebar:
     st.header("⚙️ Configuration")
+    
+    # ========== SESSION MANAGEMENT ==========
+    if ENABLE_SESSIONS:
+        st.subheader("📊 Session Management")
+        
+        session_col1, session_col2 = st.columns(2)
+        
+        with session_col1:
+            if st.button("🆕 New Session", use_container_width=True):
+                user = st.text_input("User (optional)", key="session_user")
+                session_id = st.session_state.summarizer.create_session(user=user or "anonymous")
+                st.session_state.current_session_id = session_id
+                st.success(f"✅ Session created: {session_id[:8]}...")
+        
+        with session_col2:
+            if st.button("🔚 End Session", use_container_width=True) and st.session_state.current_session_id:
+                session_summary = st.session_state.summarizer.end_current_session()
+                if session_summary:
+                    st.success("✅ Session ended")
+        
+        if st.session_state.current_session_id:
+            st.info(f"📌 Active: {st.session_state.current_session_id[:12]}...")
+        
+        st.markdown("---")
+    
+    # ========== PROMPT VERSIONING ==========
+    if ENABLE_PROMPT_VERSIONING:
+        st.subheader("🎯 Prompt Versions")
+        
+        prompt_names = st.session_state.prompt_manager.list_prompts()
+        selected_prompt = st.selectbox("Select Prompt", prompt_names) if prompt_names else None
+        
+        if selected_prompt:
+            versions = st.session_state.prompt_manager.get_all_versions(selected_prompt)
+            version_labels = [f"v{v.version}: {v.description}" for v in versions]
+            selected_version_idx = st.selectbox(
+                "Version",
+                range(len(versions)),
+                format_func=lambda i: version_labels[i]
+            )
+            st.session_state.selected_prompt_name = selected_prompt
+            st.session_state.selected_prompt_version = versions[selected_version_idx].version
+        
+        st.markdown("---")
     
     # Summarization style
     style = st.selectbox(
@@ -238,6 +299,18 @@ if summarize_button and input_text:
                 "result": result
             })
             
+            # Record to session if enabled
+            if ENABLE_SESSIONS and st.session_state.current_session_id:
+                prompt_name = getattr(st.session_state, "selected_prompt_name", "summarizer")
+                prompt_version = getattr(st.session_state, "selected_prompt_version", 1)
+                record_id = st.session_state.summarizer.record_to_session(
+                    result=result,
+                    prompt_name=prompt_name,
+                    prompt_version=prompt_version,
+                )
+                if record_id:
+                    st.success(f"✅ Recorded to session")
+            
             # Log to MLflow if enabled
             if log_to_mlflow:
                 try:
@@ -289,9 +362,18 @@ if hasattr(st.session_state, "show_results") and st.session_state.show_results:
     
     st.divider()
     
-    tab1, tab2, tab3, tab4 = st.tabs(["📊 Metrics", "🔄 Iterations", "📋 JSON", "💾 Download"])
+    if ENABLE_SESSIONS and ENABLE_PROMPT_VERSIONING:
+        tab_list = ["📊 Metrics", "🔄 Iterations", "📋 JSON", "💾 Download", "📈 Session Analytics", "🎯 Prompts"]
+    elif ENABLE_SESSIONS:
+        tab_list = ["📊 Metrics", "🔄 Iterations", "📋 JSON", "💾 Download", "📈 Session Analytics"]
+    elif ENABLE_PROMPT_VERSIONING:
+        tab_list = ["📊 Metrics", "🔄 Iterations", "📋 JSON", "💾 Download", "🎯 Prompts"]
+    else:
+        tab_list = ["📊 Metrics", "🔄 Iterations", "📋 JSON", "💾 Download"]
     
-    with tab1:
+    tabs = st.tabs(tab_list)
+    
+    with tabs[0]:  # Metrics tab
         col1, col2, col3, col4 = st.columns(4)
         
         with col1:
@@ -356,7 +438,7 @@ if hasattr(st.session_state, "show_results") and st.session_state.show_results:
                 })
             st.dataframe(timing_data, use_container_width=True)
     
-    with tab2:
+    with tabs[1]:  # Iterations tab
         if result.num_iterations > 1:
             st.subheader("📈 Iteration Results")
             
@@ -387,7 +469,7 @@ if hasattr(st.session_state, "show_results") and st.session_state.show_results:
         else:
             st.info("ℹ️ Only 1 iteration was used. Use 2+ iterations to see refinement steps.")
     
-    with tab3:
+    with tabs[2]:  # JSON tab
         st.subheader("📋 JSON Output")
         
         json_output = Summarizer.result_to_json(result)
@@ -409,7 +491,7 @@ if hasattr(st.session_state, "show_results") and st.session_state.show_results:
         
         st.code(json_output, language="json")
     
-    with tab4:
+    with tabs[3]:  # Download tab
         st.subheader("💾 Download Results")
         
         col1, col2, col3 = st.columns(3)
@@ -455,6 +537,166 @@ if hasattr(st.session_state, "show_results") and st.session_state.show_results:
                 mime="text/plain",
                 use_container_width=True
             )
+
+# =====================================================
+# SESSION ANALYTICS TAB
+# =====================================================
+
+if hasattr(st.session_state, "show_results") and st.session_state.show_results:
+    result = st.session_state.last_result
+    
+    if ENABLE_SESSIONS and len(tabs) > 4:
+        with tabs[4]:  # Session Analytics tab
+            st.subheader("📈 Session Analytics")
+            
+            if st.session_state.session_manager:
+                sessions = st.session_state.session_manager.list_sessions()
+                
+                if sessions:
+                    # Overall statistics
+                    stats = SessionAnalytics.get_user_statistics(sessions)
+                    
+                    col1, col2, col3, col4 = st.columns(4)
+                    with col1:
+                        st.metric("Active Sessions", len([s for s in sessions if s.is_active]))
+                    with col2:
+                        st.metric("Total Summarizations", stats.get("total_summarizations", 0))
+                    with col3:
+                        st.metric("Total Input Tokens", f"{stats.get('total_input_tokens', 0):,}")
+                    with col4:
+                        st.metric("Total Output Tokens", f"{stats.get('total_output_tokens', 0):,}")
+                    
+                    st.markdown("---")
+                    
+                    # Style performance
+                    st.subheader("🎯 Performance by Style")
+                    style_perf = SessionAnalytics.get_style_performance(sessions)
+                    if style_perf:
+                        perf_data = []
+                        for style, stats_dict in style_perf.items():
+                            perf_data.append({
+                                "Style": style,
+                                "Count": stats_dict["count"],
+                                "Avg Duration (ms)": f"{stats_dict['average_duration_ms']:.2f}",
+                                "Efficiency": f"{stats_dict['efficiency_ratio']:.3f}"
+                            })
+                        st.dataframe(perf_data, use_container_width=True)
+                    
+                    st.markdown("---")
+                    
+                    # Session history
+                    st.subheader("📋 Session History")
+                    session_data = []
+                    for session in sessions[:10]:  # Show last 10
+                        session_data.append({
+                            "ID": session.session_id[:8],
+                            "User": session.user,
+                            "Summarizations": session.metrics.total_summarizations,
+                            "Status": "🟢 Active" if session.is_active else "🔴 Ended",
+                            "Created": session.created_at[:10]
+                        })
+                    st.dataframe(pd.DataFrame(session_data), use_container_width=True)
+                    
+                    st.markdown("---")
+                    
+                    # Export analytics
+                    st.subheader("📊 Export Analytics")
+                    if st.button("Generate Full Report"):
+                        report_dir = Path("session_reports")
+                        report_files = AnalyticsExporter.generate_report(
+                            st.session_state.session_manager,
+                            st.session_state.prompt_manager if ENABLE_PROMPT_VERSIONING else None,
+                            report_dir
+                        )
+                        st.success(f"✅ Report generated in {report_dir}")
+                        for report_name, filepath in report_files.items():
+                            st.write(f"📄 {report_name}: {filepath}")
+                else:
+                    st.info("No sessions found. Create a new session to get started!")
+
+# =====================================================
+# PROMPT VERSIONS TAB
+# =====================================================
+
+if hasattr(st.session_state, "show_results") and st.session_state.show_results:
+    result = st.session_state.last_result
+    
+    if ENABLE_PROMPT_VERSIONING:
+        prompt_tab_idx = 5 if ENABLE_SESSIONS else 4
+        if len(tabs) > prompt_tab_idx:
+            with tabs[prompt_tab_idx]:  # Prompts tab
+                st.subheader("🎯 Prompt Management")
+                
+                prompt_manager = st.session_state.prompt_manager
+                
+                col1, col2 = st.columns(2)
+                
+                with col1:
+                    st.subheader("📝 Available Prompts")
+                    prompt_names = prompt_manager.list_prompts()
+                    
+                    if prompt_names:
+                        for prompt_name in prompt_names:
+                            versions = prompt_manager.get_all_versions(prompt_name)
+                            with st.expander(f"{prompt_name} ({len(versions)} versions)"):
+                                for version in versions:
+                                    st.write(f"**v{version.version}:** {version.description}")
+                                    with st.expander("View Template"):
+                                        st.code(version.template, language="text")
+                    else:
+                        st.info("No prompts registered yet")
+                
+                with col2:
+                    st.subheader("🔄 Version Comparison")
+                    
+                    selected_prompt = st.selectbox(
+                        "Select prompt to compare",
+                        prompt_names if prompt_names else [],
+                        key="compare_prompt"
+                    )
+                    
+                    if selected_prompt:
+                        versions = prompt_manager.get_all_versions(selected_prompt)
+                        
+                        if len(versions) >= 2:
+                            col_v1, col_v2 = st.columns(2)
+                            
+                            with col_v1:
+                                version1 = st.selectbox(
+                                    "Version 1",
+                                    [v.version for v in versions],
+                                    key="version1"
+                                )
+                            
+                            with col_v2:
+                                version2 = st.selectbox(
+                                    "Version 2",
+                                    [v.version for v in versions],
+                                    key="version2"
+                                )
+                            
+                            if st.button("Compare"):
+                                comparison = prompt_manager.compare_versions(
+                                    selected_prompt, version1, version2
+                                )
+                                
+                                st.json(comparison)
+                        else:
+                            st.info(f"Need at least 2 versions to compare (found {len(versions)})")
+                
+                st.markdown("---")
+                
+                # Prompt registry export
+                st.subheader("📋 Export Registry")
+                if st.button("Export Prompt Registry"):
+                    registry = prompt_manager.export_prompt_registry()
+                    st.download_button(
+                        label="Download Registry (JSON)",
+                        data=json.dumps(registry, indent=2),
+                        file_name=f"prompt_registry_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+                        mime="application/json",
+                        use_container_width=True
+                    )
 
 # =====================================================
 # FOOTER
